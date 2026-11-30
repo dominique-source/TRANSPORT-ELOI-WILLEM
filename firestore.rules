@@ -1,0 +1,13 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function member() { return request.auth != null && exists(/databases/$(database)/documents/transportMembers/$(request.auth.uid)) && get(/databases/$(database)/documents/transportMembers/$(request.auth.uid)).data.active == true; }
+  match /transportMembers/{uid} { allow get: if request.auth != null && request.auth.uid == uid; allow list, write: if false; }
+  match /transportWeeks/{week}/cells/{cell} {
+    function valid() { return week.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && cell.matches('^[0-4]-(am|pm)$') && request.resource.data.keys().hasOnly(['state','note']) && request.resource.data.keys().hasAny(['state','note']) && (!('state' in request.resource.data) || (request.resource.data.state is int && request.resource.data.state >= 0 && request.resource.data.state <= 3)) && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 120)); }
+    allow read: if member();
+    allow create, update: if member() && valid();
+    allow delete: if false;
+  }
+ }
+}
