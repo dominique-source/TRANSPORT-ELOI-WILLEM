@@ -1,13 +1,83 @@
 rules_version = '2';
 service cloud.firestore {
- match /databases/{database}/documents {
-  function member() { return request.auth != null && exists(/databases/$(database)/documents/transportMembers/$(request.auth.uid)) && get(/databases/$(database)/documents/transportMembers/$(request.auth.uid)).data.active == true; }
-  match /transportMembers/{uid} { allow get: if request.auth != null && request.auth.uid == uid; allow list, write: if false; }
-  match /transportWeeks/{week}/cells/{cell} {
-    function valid() { return week.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && cell.matches('^[0-4]-(am|pm)$') && request.resource.data.keys().hasOnly(['state','note']) && request.resource.data.keys().hasAny(['state','note']) && (!('state' in request.resource.data) || (request.resource.data.state is int && request.resource.data.state >= 0 && request.resource.data.state <= 3)) && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 120)); }
-    allow read: if member();
-    allow create, update: if member() && valid();
-    allow delete: if false;
+  match /databases/{database}/documents {
+    function memberPath(uid) {
+      return /databases/$(database)/documents/transportMembers/$(uid);
+    }
+    function invitePath(id) {
+      return /databases/$(database)/documents/transportInvites/$(id);
+    }
+    function member() {
+      return request.auth != null
+        && exists(memberPath(request.auth.uid))
+        && get(memberPath(request.auth.uid)).data.active == true;
+    }
+    function admin() {
+      return member()
+        && get(memberPath(request.auth.uid)).data.get('admin', false) == true;
+    }
+    function anonymous() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    function validInviteId(id) {
+      return id is string && id.matches('^[a-f0-9]{64}$');
+    }
+    function unused(id) {
+      return exists(invitePath(id))
+        && get(invitePath(id)).data.usedBy == null
+        && request.time < get(invitePath(id)).data.createdAt + duration.value(7, 'd');
+    }
+    match /transportMembers/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || admin());
+      allow list: if admin();
+      allow create: if anonymous() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['active','admin','inviteId'])
+        && request.resource.data.keys().hasAll(['active','admin','inviteId'])
+        && request.resource.data.active == true
+        && request.resource.data.admin == false
+        && validInviteId(request.resource.data.inviteId)
+        && unused(request.resource.data.inviteId)
+        && getAfter(invitePath(request.resource.data.inviteId)).data.usedBy == uid;
+      allow update: if admin() && uid != request.auth.uid
+        && resource.data.get('admin', false) == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        && request.resource.data.active == false;
+      allow delete: if false;
+    }
+    match /transportInvites/{id} {
+      allow read: if admin();
+      allow create: if admin() && validInviteId(id)
+        && request.resource.data.keys().hasOnly(['name','createdAt','createdBy','usedBy'])
+        && request.resource.data.keys().hasAll(['name','createdAt','createdBy','usedBy'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.usedBy == null;
+      allow update: if anonymous() && validInviteId(id)
+        && unused(id) && !exists(memberPath(request.auth.uid))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy','usedAt'])
+        && request.resource.data.usedBy == request.auth.uid
+        && request.resource.data.usedAt == request.time
+        && getAfter(memberPath(request.auth.uid)).data.active == true
+        && getAfter(memberPath(request.auth.uid)).data.admin == false
+        && getAfter(memberPath(request.auth.uid)).data.inviteId == id;
+      allow delete: if admin() && resource.data.usedBy == null;
+    }
+    match /transportWeeks/{week}/cells/{cell} {
+      function valid() {
+        return week.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && cell.matches('^[0-4]-(am|pm)$')
+          && request.resource.data.keys().hasOnly(['state','note'])
+          && request.resource.data.keys().hasAny(['state','note'])
+          && (!('state' in request.resource.data) || (request.resource.data.state is int && request.resource.data.state >= 0 && request.resource.data.state <= 3))
+          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 120));
+      }
+      allow read: if member();
+      allow create, update: if member() && valid();
+      allow delete: if false;
+    }
   }
- }
 }
